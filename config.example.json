@@ -1,0 +1,9 @@
+{
+  "watch_folder": "../print",
+  "conversion": {
+    "dpi": 300,
+    "jpeg_quality": 95,
+    "stable_seconds": 3.0,
+    "poll_seconds": 2.0
+  }
+}

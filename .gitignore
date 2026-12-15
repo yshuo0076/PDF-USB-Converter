@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+state/
+tmp/
+output/
+build/
+dist/
+USB_READY/
+_internal/
+config.json
+*.exe
+*.zip
+.env

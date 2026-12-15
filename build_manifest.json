@@ -1,0 +1,21 @@
+{
+  "build_date": "2026-11-27",
+  "platform": "Windows x64",
+  "python": "3.13.5",
+  "pyinstaller": "6.22.3",
+  "pymupdf": "1.28.0",
+  "pillow": "11.1.0",
+  "reportlab": "5.0.0",
+  "exe_sha256": "68793dd3dc67caabf605c60a099cb48682c0ea16ba2eba6ac7106f83d1091efd",
+  "source_hashes": {
+    "pdf_usb_core.py": "abb06acfcb861487488a4d9d554915be298309db323c3ed3c42bf81f6ee07db2",
+    "pdf_usb_app.py": "ab1c48c776b62740453645bf2eca5c21f8adfb426527d512363daaf37b912309"
+  },
+  "integration_tests_passed": 10,
+  "packaged_cli_test": "passed; 2 synthetic pages; 300dpi A4 image-only PDF + JPG",
+  "gui_test": "passed: packaged app starts, shows 32-page unchanged-file skip, stop/restart controls work",
+  "real_document_test": "passed: 32 A4 image-only PDF pages and 32 JPG pages; original SHA256 preserved",
+  "default_watch_folder": "../print",
+  "output_subfolder": "USB_READY",
+  "windows_autostart_installed": false
+}
