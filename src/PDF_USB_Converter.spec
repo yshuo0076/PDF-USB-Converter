@@ -2,14 +2,17 @@
 
 
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_all
+
 source_root = Path(SPECPATH)
+pdfium_data, pdfium_binaries, pdfium_imports = collect_all('pypdfium2_raw')
 
 a = Analysis(
     [str(source_root / 'pdf_usb_app.py')],
     pathex=[str(source_root)],
-    binaries=[],
-    datas=[],
-    hiddenimports=[],
+    binaries=pdfium_binaries,
+    datas=pdfium_data,
+    hiddenimports=pdfium_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

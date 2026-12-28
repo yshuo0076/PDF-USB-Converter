@@ -1,0 +1,2 @@
+PDF USB Converter 2.0
+Image-only PDF, PDFium font rendering, consolidated PDF-only output.

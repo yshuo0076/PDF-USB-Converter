@@ -1,3 +1,4 @@
 PyMuPDF==1.28.0
 Pillow==11.1.0
 reportlab==5.0.0
+pypdfium2==5.9.0

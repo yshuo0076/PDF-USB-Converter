@@ -1,5 +1,8 @@
-"""Integration checks using synthetic PDFs only; never touch E:/print inputs."""
+"""Integration checks using synthetic PDFs only in temporary directories."""
 import hashlib
+from contextlib import closing
+import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -8,10 +11,12 @@ import time
 import unittest
 
 import fitz
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
+import pypdfium2 as pdfium
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pdf_usb_core import Monitor, convert_pdf, ConversionCancelled, SourceChanged, A4
+from pdf_usb_core import (Monitor, convert_pdf, ConversionCancelled, SourceChanged,
+                          A4, PRINT_FOLDER, FORMAT_VERSION)
 
 
 def make_pdf(path, label="Test document", rotated=False):
@@ -59,11 +64,19 @@ class ConversionIntegration(unittest.TestCase):
                 self.assertAlmostEqual(page.rect.width, A4[0], places=2)
                 self.assertAlmostEqual(page.rect.height, A4[1], places=2)
         self.assertEqual(Path(result["pdf"]).read_bytes()[:8], b"%PDF-1.4")
-        for jpg in Path(result["jpg_folder"]).glob("*.jpg"):
-            with Image.open(jpg) as image:
+        self.assertEqual(Path(result["pdf"]).parent, self.folder / "USB_READY" / PRINT_FOLDER)
+        self.assertNotIn("jpg_folder", result)
+        self.assertFalse(list((self.folder / "USB_READY").rglob("*.jpg")))
+        self.assertFalse(list((self.folder / "USB_READY").glob(".working-*")))
+        with fitz.open(result["pdf"]) as out:
+            for page in out:
+                embedded = out.extract_image(page.get_images()[0][0])
+                self.assertEqual(embedded["ext"], "jpeg")
+                image = Image.open(io.BytesIO(embedded["image"]))
                 self.assertEqual(image.mode, "RGB")
                 self.assertEqual(image.size, (595, 842))
                 self.assertEqual(image.info["dpi"], (72, 72))
+                image.close()
 
     def test_monitor_skips_generated_and_is_idempotent(self):
         source = self.folder / "paper.pdf"
@@ -94,13 +107,81 @@ class ConversionIntegration(unittest.TestCase):
         old.unlink()
         self.assertEqual(self.monitor().run_once()["converted"], 1)
 
-    def test_missing_jpg_is_rebuilt(self):
+    def test_pdf_only_output_does_not_trigger_reconversion(self):
         make_pdf(self.folder / "paper.pdf")
         self.monitor().run_once()
-        old = next((self.folder / "USB_READY").rglob("page_001.jpg"))
-        self.assertTrue(old.resolve().is_relative_to(self.root))
-        old.unlink()
+        self.assertFalse(list((self.folder / "USB_READY").rglob("*.jpg")))
+        self.assertEqual(self.monitor().run_once()["converted"], 0)
+
+    def test_version_one_record_and_outputs_remain_untouched(self):
+        source = self.folder / "paper.pdf"
+        make_pdf(source)
+        old = self.folder / "USB_READY" / "paper" / "old_version"
+        old.mkdir(parents=True)
+        old_pdf = old / "paper_USB_print_300dpi.pdf"
+        old_pdf.write_bytes(b"Preserve version one PDF")
+        old_jpg = old / "JPG"
+        old_jpg.mkdir()
+        (old_jpg / "page_001.jpg").write_bytes(b"Preserve version one JPG")
+        self.state.mkdir()
+        record = {"source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                  "dpi": 72, "jpeg_quality": 85, "format_version": 1,
+                  "pdf": str(old_pdf), "jpg_folder": str(old_jpg), "pages": 1}
+        (self.state / "processed.json").write_text(json.dumps({"files": {str(source).casefold(): record}}))
         self.assertEqual(self.monitor().run_once()["converted"], 1)
+        self.assertEqual(old_pdf.read_bytes(), b"Preserve version one PDF")
+        self.assertEqual((old_jpg / "page_001.jpg").read_bytes(), b"Preserve version one JPG")
+        self.assertEqual(len(list((self.folder / "USB_READY" / PRINT_FOLDER).glob("*.pdf"))), 1)
+
+    def test_long_similar_names_and_force_do_not_overwrite(self):
+        first = self.folder / (("x" * 100) + "a.pdf")
+        second = self.folder / (("x" * 100) + "b.pdf")
+        make_pdf(first, "First file")
+        make_pdf(second, "Second file")
+        a = convert_pdf(first, self.folder / "USB_READY", self.opts)
+        original = Path(a["pdf"]).read_bytes()
+        b = convert_pdf(second, self.folder / "USB_READY", self.opts)
+        c = convert_pdf(first, self.folder / "USB_READY", self.opts)
+        self.assertEqual(len({a["pdf"], b["pdf"], c["pdf"]}), 3)
+        self.assertEqual(Path(a["pdf"]).read_bytes(), original)
+
+    @unittest.skipUnless(Path("C:/Windows/Fonts/simkai.ttf").is_file(), "Requires Windows KaiTi")
+    def test_unembedded_kaiti_uses_pdfium_not_mupdf_fallback(self):
+        # A synthetic title mixes embedded and unembedded KaiTi, without invoices.
+        source = self.folder / "font_regression.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=420, height=160)
+        page.insert_font(fontname="EmbeddedKaiTi", fontfile="C:/Windows/Fonts/simkai.ttf")
+        page.insert_text((20, 70), "电子发票（", fontsize=26, fontname="EmbeddedKaiTi")
+        page.insert_text((228, 70), "发票）", fontsize=26, fontname="EmbeddedKaiTi")
+        descriptor, cid, font = (doc.get_new_xref() for _ in range(3))
+        doc.update_object(descriptor, "<< /Type /FontDescriptor /FontName /KaiTi /Flags 32 /FontBBox [-46 -183 1031 859] /Ascent 859 /Descent -140 /CapHeight 687 /StemV 0 /ItalicAngle 0 >>")
+        doc.update_object(cid, f"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /KaiTi /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor {descriptor} 0 R /DW 1000 >>")
+        doc.update_object(font, f"<< /Type /Font /Subtype /Type0 /BaseFont /KaiTi /Encoding /GBK-EUC-H /DescendantFonts [{cid} 0 R] >>")
+        resources = int(doc.xref_get_key(page.xref, "Resources")[1].split()[0])
+        doc.xref_set_key(resources, "Font/MissingKaiTi", f"{font} 0 R")
+        stream = doc.get_new_xref()
+        doc.update_object(stream, "<< >>")
+        doc.update_stream(stream, b"BT /MissingKaiTi 26 Tf 1 0 0 1 176 90 Tm <C6D5CDA8> Tj ET")
+        doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in page.get_contents() + [stream]) + "]")
+        doc.save(source)
+        doc.close()
+        result = convert_pdf(source, self.folder / "USB_READY", {**self.opts, "dpi": 144, "jpeg_quality": 95})
+        with fitz.open(result["pdf"]) as out:
+            embedded = out.extract_image(out[0].get_images()[0][0])["image"]
+        with Image.open(io.BytesIO(embedded)) as actual:
+            w, h = actual.size
+            scale = w / 420
+            with pdfium.PdfDocument(str(source)) as original:
+                with closing(original[0]) as original_page:
+                    with closing(original_page.render(scale=scale)) as bitmap:
+                        expected = bitmap.to_pil().convert("RGB")
+            box = (round(175 * scale), round(43 * scale), round(230 * scale), round(73 * scale))
+            actual_box = (box[0], box[1] + (h - expected.height) // 2,
+                          box[2], box[3] + (h - expected.height) // 2)
+            error = sum(ImageStat.Stat(ImageChops.difference(expected.crop(box), actual.crop(actual_box))).mean) / 3
+            self.assertLess(error, 4, "Unembedded KaiTi must keep PDFium glyph shapes")
+            expected.close()
 
     def test_bad_pdf_does_not_block_good_file(self):
         (self.folder / "bad.pdf").write_bytes(b"This is not a valid PDF")

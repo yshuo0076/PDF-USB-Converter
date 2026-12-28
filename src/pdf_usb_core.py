@@ -1,7 +1,7 @@
 """Local, non-destructive PDF raster conversion and folder monitoring."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone, timedelta
 import hashlib
 import json
@@ -16,6 +16,7 @@ import time
 import uuid
 
 import fitz
+import pypdfium2 as pdfium
 from PIL import Image
 from reportlab import rl_config
 from reportlab.pdfgen import canvas
@@ -28,7 +29,9 @@ DEFAULT_OPTIONS = {
 }
 A4 = (595.2755905511812, 841.8897637795277)
 GENERATED_NAME = re.compile(r"_USB_print_\d+dpi(?:_\d+)?$", re.I)
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+RENDERER = "pdfium"
+PRINT_FOLDER = "待打印PDF"
 
 
 class ConversionCancelled(Exception):
@@ -96,40 +99,48 @@ def convert_pdf(source: Path, output_root: Path, options: dict | None = None,
     jpgs.mkdir()
     width, height = round(A4[0] / 72 * dpi), round(A4[1] / 72 * dpi)
     report = {"source": str(source), "source_sha256": digest, "dpi": dpi,
-              "jpeg_quality": quality, "format_version": FORMAT_VERSION}
+              "jpeg_quality": quality, "format_version": FORMAT_VERSION,
+              "renderer": RENDERER}
     try:
-        with fitz.open(stream=original, filetype="pdf") as doc:
-            if doc.needs_pass:
+        with fitz.open(stream=original, filetype="pdf") as metadata:
+            if metadata.needs_pass:
                 raise ValueError("PDF需要密码，请先另存为无需密码的版本")
-            if not len(doc):
+            if not len(metadata):
                 raise ValueError("PDF没有页面")
+        with pdfium.PdfDocument(original) as doc:
+            doc.init_forms()
             # Direct JPEG streams reduce size; no ASCII85 wrapper or live fonts.
             rl_config.useA85 = 0
             out = canvas.Canvas(str(stage / pdf_name), pagesize=A4,
                                 pageCompression=1, pdfVersion=(1, 4))
             out.setTitle(source.stem + " - USB image print edition")
             out.setAuthor("")
-            for i, page in enumerate(doc):
+            for i in range(len(doc)):
                 _check_stop(stop_event)
-                # Render at the final A4 scale, so oversized source pages cannot
-                # allocate a huge intermediate bitmap before being reduced.
-                render_scale = min(width / page.rect.width, height / page.rect.height)
-                pix = page.get_pixmap(matrix=fitz.Matrix(render_scale, render_scale),
-                                      colorspace=fitz.csRGB, alpha=False, annots=True)
-                im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                factor = min(width / im.width, height / im.height)
-                target = (max(1, round(im.width * factor)), max(1, round(im.height * factor)))
-                if im.size != target:
-                    resized = im.resize(target, Image.Resampling.LANCZOS)
+                # PDFium resolves unembedded Windows CJK fonts, including KaiTi.
+                # Render the original page as a whole; never OCR or re-typeset it.
+                with closing(doc[i]) as page:
+                    pw, ph = page.get_size()
+                    if pw <= 0 or ph <= 0:
+                        raise ValueError("PDF页面尺寸无效")
+                    render_scale = min(width / pw, height / ph)
+                    with closing(page.render(scale=render_scale, draw_annots=True,
+                                             fill_color=(255, 255, 255, 255))) as bitmap:
+                        with bitmap.to_pil() as rendered:
+                            im = rendered.convert("RGB")
+                try:
+                    factor = min(width / im.width, height / im.height)
+                    target = (max(1, round(im.width * factor)), max(1, round(im.height * factor)))
+                    if im.size != target:
+                        resized = im.resize(target, Image.Resampling.LANCZOS)
+                        im.close()
+                        im = resized
+                    with Image.new("RGB", (width, height), "white") as sheet:
+                        sheet.paste(im, ((width - target[0]) // 2, (height - target[1]) // 2))
+                        jpg = jpgs / f"page_{i + 1:03d}.jpg"
+                        sheet.save(jpg, "JPEG", quality=quality, subsampling=0, dpi=(dpi, dpi))
+                finally:
                     im.close()
-                    im = resized
-                sheet = Image.new("RGB", (width, height), "white")
-                sheet.paste(im, ((width - target[0]) // 2, (height - target[1]) // 2))
-                jpg = jpgs / f"page_{i + 1:03d}.jpg"
-                sheet.save(jpg, "JPEG", quality=quality, subsampling=0, dpi=(dpi, dpi))
-                im.close()
-                sheet.close()
-                del pix
                 out.drawImage(str(jpg), 0, 0, width=A4[0], height=A4[1])
                 out.showPage()
                 if emit:
@@ -150,23 +161,22 @@ def convert_pdf(source: Path, output_root: Path, options: dict | None = None,
             raise SourceChanged("转换期间原PDF发生变化，稍后自动转换新版本")
         _check_stop(stop_event)
         stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d_%H%M%S")
-        parent = output_root / safe_stem
+        parent = output_root / PRINT_FOLDER
         parent.mkdir(exist_ok=True)
-        final = parent / stamp
+        final = parent / pdf_name
+        version_name = f"{safe_stem}_{stamp}_USB_print_{dpi}dpi"
         suffix = 2
         while final.exists():
-            final = parent / f"{stamp}_{suffix}"
+            final = parent / f"{version_name}_{suffix}.pdf"
             suffix += 1
-        # Both resolved directory-move targets must remain inside this output root.
+        # Publish only the verified PDF; all temporary JPGs stay in our stage.
         if stage.resolve().parent != output_root or not final.resolve().is_relative_to(output_root):
             raise RuntimeError("输出路径校验失败")
-        stage.rename(final)
-        report.update({"pages": pages, "pdf": str(final / pdf_name),
-                       "jpg_folder": str(final / "JPG"), "created": stamp})
+        (stage / pdf_name).rename(final)
+        report.update({"pages": pages, "pdf": str(final), "created": stamp})
         return report
-    except BaseException:
+    finally:
         _safe_remove_stage(stage, output_root)
-        raise
 
 
 class Monitor:
@@ -198,6 +208,10 @@ class Monitor:
     @property
     def output_root(self):
         return self.folder / "USB_READY"
+
+    @property
+    def print_folder(self):
+        return self.output_root / PRINT_FOLDER
 
     def _send(self, event):
         if event.get("message"): self._logger.info(event["message"])
@@ -243,14 +257,17 @@ class Monitor:
                       key=lambda p: p.name.casefold())
 
     def _saved_exists(self, record):
-        images = Path(record.get("jpg_folder", "__missing__"))
-        return bool(record.get("pdf") and Path(record["pdf"]).is_file() and images.is_dir()
-                    and len(list(images.glob("page_*.jpg"))) == record.get("pages"))
+        if (record.get("format_version") != FORMAT_VERSION or
+                record.get("renderer") != RENDERER or not record.get("pdf")):
+            return False
+        saved = Path(record["pdf"])
+        return bool(saved.is_file() and saved.stat().st_size > 0 and
+                    saved.resolve().parent == self.print_folder.resolve())
 
     def _cycle(self, force=False):
         summary = {"converted": 0, "skipped": 0, "errors": 0, "pending": 0}
         settings = {"dpi": int(self.options["dpi"]), "jpeg_quality": int(self.options["jpeg_quality"]),
-                    "format_version": FORMAT_VERSION}
+                    "format_version": FORMAT_VERSION, "renderer": RENDERER}
         inputs = self._inputs()
         for path in inputs:
             _check_stop(self.stop_event)

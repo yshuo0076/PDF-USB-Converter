@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
-from pdf_usb_core import Monitor
+from pdf_usb_core import Monitor, PRINT_FOLDER
 
 
 def application_root() -> Path:
@@ -65,7 +65,7 @@ class ConverterWindow:
 
     def _build_ui(self) -> None:
         root = self.root
-        root.title("PDF 转图片 · USB 打印助手")
+        root.title("PDF 转图片 · USB 打印助手 · 版本2")
         root.geometry("940x650")
         root.minsize(800, 560)
         root.configure(background="#f4f6f8")
@@ -93,7 +93,7 @@ class ConverterWindow:
 
         header = ttk.Frame(page)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 16))
-        ttk.Label(header, text="PDF 转图片", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(header, text="PDF 转图片 · 版本2", style="Title.TLabel").pack(anchor="w")
         ttk.Label(header, text="将 PDF 放入指定文件夹，程序打开时自动检查并生成 USB 打印文件。", style="Subtle.TLabel").pack(anchor="w", pady=(5, 0))
 
         card = ttk.Frame(page, style="Card.TFrame", padding=14)
@@ -103,7 +103,7 @@ class ConverterWindow:
         ttk.Entry(card, textvariable=self.folder_var, state="readonly").grid(row=0, column=1, sticky="ew")
         self.browse_button = ttk.Button(card, text="选择文件夹", command=self.choose_folder)
         self.browse_button.grid(row=0, column=2, padx=(10, 0))
-        ttk.Label(card, text="A4 · 300 dpi · 彩色图片版 PDF + 逐页 JPG；保留原文件。", style="Card.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ttk.Label(card, text="A4 · 300 dpi · 改善字体显示 · 仅保留图片版 PDF；保留原文件。", style="Card.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         toolbar = ttk.Frame(page)
         toolbar.grid(row=2, column=0, sticky="ew", pady=(14, 12))
@@ -111,7 +111,7 @@ class ConverterWindow:
         self.toggle_button.pack(side="left")
         self.scan_button = ttk.Button(toolbar, text="立即检查", command=self.scan_now, state="disabled")
         self.scan_button.pack(side="left", padx=8)
-        ttk.Button(toolbar, text="打开输出目录", command=self.open_output).pack(side="left")
+        ttk.Button(toolbar, text="打开待打印PDF", command=self.open_output).pack(side="left")
         ttk.Label(toolbar, text="已完成且未更新的 PDF 会自动跳过。", style="Subtle.TLabel").pack(side="right")
 
         activity = ttk.Frame(page)
@@ -144,7 +144,7 @@ class ConverterWindow:
         ttk.Label(page, text="运行记录", style="Subtle.TLabel").grid(row=5, column=0, sticky="w", pady=(13, 5))
         self.log_widget = tk.Text(page, height=5, wrap="word", borderwidth=0, highlightthickness=1, highlightbackground="#dce3e9", background="#ffffff", foreground="#536170", font=("Microsoft YaHei UI", 9), padx=10, pady=7, state="disabled")
         self.log_widget.grid(row=6, column=0, sticky="ew")
-        ttk.Label(page, text="输出位于检查文件夹内的 USB_READY。更新后的源文件会生成新版本。", style="Subtle.TLabel").grid(row=7, column=0, sticky="w", pady=(9, 0))
+        ttk.Label(page, text="PDF 集中保存到 USB_READY\\待打印PDF；转换用 JPG 自动清理。更新后的文件另存新版本。", style="Subtle.TLabel").grid(row=7, column=0, sticky="w", pady=(9, 0))
 
     def _log(self, message: str) -> None:
         if not message:
@@ -256,7 +256,7 @@ class ConverterWindow:
         if target is not None and target.is_file():
             target = target.parent
         if target is None or not target.exists():
-            target = self.folder / "USB_READY"
+            target = self.folder / "USB_READY" / PRINT_FOLDER
         try:
             target.mkdir(parents=True, exist_ok=True)
             os.startfile(str(target))
@@ -344,7 +344,7 @@ class ConverterWindow:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="自动将文件夹中的 PDF 转为 A4、300 dpi 图片版 PDF 和逐页 JPG。")
+    parser = argparse.ArgumentParser(description="版本2：改善字体显示，生成 A4、300 dpi 图片版 PDF，集中保存且清理临时 JPG。")
     parser.add_argument("--input", help="需要检查的 PDF 文件夹，默认使用程序同级上层的 print")
     parser.add_argument("--once", action="store_true", help="检查并转换一次后退出")
     parser.add_argument("--headless", action="store_true", help="不显示窗口；与 --once 一起使用")
